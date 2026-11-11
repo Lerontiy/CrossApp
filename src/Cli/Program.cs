@@ -1,6 +1,7 @@
-﻿using Core.Dto; 
+using Core.Dto;
 using Core.Domain;
 using Core.Import;
+using Core.Services;
 using System;
 using System.IO;
 using System.Linq;
@@ -33,10 +34,21 @@ if (result.Errors.Count > 0)
 var stats = ImportStatistics.Create(result);
 Console.WriteLine($"\n[Статистика] Усього: {stats.Total} | Прийнято: {stats.Accepted} | Пропущено: {stats.Skipped} | Помилок: {stats.ErrorPercent:F1}%");
 
+DomainImportResult domainResult = importService.ImportEntities(result);
+Console.WriteLine($"Доменні об'єкти: книг {domainResult.Books.Count}, читачів {domainResult.Readers.Count}, помилок імпорту/інваріантів {domainResult.Errors.Count}");
+
+DomainImportResult invalidDomainResult = importService.ImportEntities(new ImportResult(
+    [new BookDto("B-BAD", " ", "Книга без ISBN", 2026)],
+    [new ReaderDto("R-BAD", " ")],
+    []));
+foreach (string error in invalidDomainResult.Errors)
+    Console.WriteLine($" ! Перевірка домену: {error}");
+
 Console.WriteLine("\n=== Доменна модель: успішний сценарій ===");
 BookCopy copy = BookCopy.Create("BC-001", "978-617-000-001-1");
 Console.WriteLine(copy);
 Loan loan = Loan.Open("L-001", copy, "R-101", new DateOnly(2026, 11, 4));
+// loan.BookCopyId = "BC-001";
 Console.WriteLine(copy);
 Console.WriteLine(loan);
 
@@ -52,12 +64,33 @@ Console.WriteLine($"Відновлено з DTO: {BookCopy.FromDto(snapshot)}");
 
 Console.WriteLine("\n=== Доменна модель: порушення інваріантів ===");
 copy.Issue();
+Console.WriteLine($"Стан: {copy}"); // після відмов
 TryDo("повторна видача", copy.Issue);
 TryDo("повторне відкриття позики", () => Loan.Open("L-002", copy, "R-102", new DateOnly(2026, 11, 6)));
 TryDo("порожній ISBN", () => BookCopy.Create("BC-002", " "));
 TryDo("повернення невиданого примірника", () =>
     BookCopy.Create("BC-003", "978-617-000-003-5").ReturnCopy());
-Console.WriteLine($"Стан після відмов: {copy}");
+
+Console.WriteLine("\n=== Міжсутнісний інваріант ===");
+var loanService = new LoanService();
+var activeLoans = new List<Loan>();
+for (int i = 1; i <= 5; i++)
+{
+    BookCopy activeCopy = BookCopy.Create($"BC-LIMIT-{i}", "978-617-000-010-0");
+    activeLoans.Add(Loan.Open($"L-LIMIT-{i}", activeCopy, "R-LIMIT", new DateOnly(2026, 11, 7)));
+}
+
+BookCopy sixthCopy = BookCopy.Create("BC-LIMIT-6", "978-617-000-012-4");
+TryDo("шоста відкрита позика читача", () =>
+    loanService.Open("L-LIMIT-6", sixthCopy, "R-LIMIT", new DateOnly(2026, 11, 7), activeLoans));
+
+Console.WriteLine("\n=== Стани замовлення ===");
+Order order = Order.Create("O-001");
+order.Confirm();
+Console.WriteLine($"Стан: {order.Status}");
+TryDo("повторне підтвердження замовлення", order.Confirm);
+order.Cancel();
+Console.WriteLine($"Після скасування: {order.Status}");
 
 return 0;
 
