@@ -2,11 +2,13 @@ using Core.Dto;
 using Core.Domain;
 using Core.Import;
 using Core.Services;
+using Core.Abstractions;
+using Core.Storage;
 using System;
 using System.IO;
 using System.Linq;
 
-string path = args.Length > 0 ? args[0] : Path.Combine("data", "sample.csv"); 
+string path = args.FirstOrDefault(arg => !arg.StartsWith("--", StringComparison.Ordinal)) ?? Path.Combine("data", "sample.csv");
 if (!File.Exists(path)) 
 { 
     Console.WriteLine($"Файл не знайдено: {Path.GetFullPath(path)}");  
@@ -84,13 +86,44 @@ BookCopy sixthCopy = BookCopy.Create("BC-LIMIT-6", "978-617-000-012-4");
 TryDo("шоста відкрита позика читача", () =>
     loanService.Open("L-LIMIT-6", sixthCopy, "R-LIMIT", new DateOnly(2026, 11, 7), activeLoans));
 
-Console.WriteLine("\n=== Стани замовлення ===");
-Order order = Order.Create("O-001");
-order.Confirm();
-Console.WriteLine($"Стан: {order.Status}");
-TryDo("повторне підтвердження замовлення", order.Confirm);
-order.Cancel();
-Console.WriteLine($"Після скасування: {order.Status}");
+Console.WriteLine("\n=== Сервіс бібліотеки та сховище ===");
+bool useFile = args.Contains("--file", StringComparer.Ordinal);
+string libraryDataPath = Path.Combine(AppContext.BaseDirectory, "data", "library.json");
+IBookStore libraryStore = useFile
+    ? new FileBookStore(libraryDataPath)
+    : new InMemoryBookStore();
+var lendingService = new LendingService(libraryStore);
+Console.WriteLine($"Сховище бібліотеки: {libraryStore.GetType().Name}");
+
+if (lendingService.AllBooks().Count == 0)
+{
+    foreach (Book book in domainResult.Books)
+    {
+        lendingService.AddBook(book.Id, book.Isbn, book.Title, book.Year, book.Author);
+        libraryStore.AddCopy(BookCopy.Create($"BC-{book.Id}", book.Isbn));
+    }
+
+    foreach (Reader reader in domainResult.Readers)
+        libraryStore.AddReader(reader);
+}
+
+Console.WriteLine($"Книг у каталозі: {lendingService.AllBooks().Count}");
+Console.WriteLine($"Примірників: {lendingService.AllCopies().Count}");
+Book? foundBook = lendingService.AllBooks().FirstOrDefault();
+if (foundBook is not null)
+    Console.WriteLine($"Знайдено книгу: {foundBook.Id} | {foundBook.Title}");
+
+BookCopy availableCopy = lendingService.AllCopies().FirstOrDefault(item => !item.IsIssued)
+    ?? throw new InvalidOperationException("У бібліотеці немає доступних примірників для демонстрації видачі");
+Reader firstReader = libraryStore.ListReaders().FirstOrDefault()
+    ?? throw new InvalidOperationException("У бібліотеці немає читачів для демонстрації видачі");
+
+Loan issuedLoan = lendingService.IssueCopy(availableCopy.Id, firstReader.Id, DateOnly.FromDateTime(DateTime.Today));
+Console.WriteLine($"Видано примірник {availableCopy.Id} читачу {firstReader.Name}: {issuedLoan.Id}");
+lendingService.ReturnCopy(issuedLoan.Id, DateOnly.FromDateTime(DateTime.Today));
+Console.WriteLine($"Повернуто примірник {availableCopy.Id}; активних позик: {lendingService.AllLoans().Count(loan => loan.ReturnedOn is null)}");
+TryDo("видача неіснуючого примірника", () =>
+    lendingService.IssueCopy("missing", firstReader.Id, DateOnly.FromDateTime(DateTime.Today)));
 
 return 0;
 
