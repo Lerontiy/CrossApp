@@ -5,11 +5,16 @@ using Core.Services;
 using Core.Abstractions;
 using Core.Storage;
 using Core.Events;
+using Core.Reports;
+using Core;
 using System;
 using System.IO;
 using System.Linq;
 
-string path = args.FirstOrDefault(arg => !arg.StartsWith("--", StringComparison.Ordinal)) ?? Path.Combine("data", "sample.csv");
+string path = args.FirstOrDefault(arg =>
+    !arg.StartsWith("--", StringComparison.Ordinal)
+    && !arg.StartsWith("report-", StringComparison.OrdinalIgnoreCase))
+    ?? Path.Combine("data", "sample.csv");
 if (!File.Exists(path)) 
 { 
     Console.WriteLine($"Файл не знайдено: {Path.GetFullPath(path)}");  
@@ -106,6 +111,71 @@ if (lendingService.AllBooks().Count == 0)
 
     foreach (Reader reader in domainResult.Readers)
         libraryStore.AddReader(reader);
+
+    foreach (Book book in SampleData.CreateBooks())
+    {
+        if (lendingService.GetBookById(book.Id) is null)
+        {
+            lendingService.AddBook(book.Id, book.Isbn, book.Title, book.Year, book.Author);
+            libraryStore.AddCopy(BookCopy.Create($"BC-{book.Id}", book.Isbn));
+        }
+    }
+
+    foreach (Reader reader in SampleData.CreateReaders())
+    {
+        if (libraryStore.GetReaderById(reader.Id) is null)
+            libraryStore.AddReader(reader);
+    }
+}
+
+string reportCommand = args.FirstOrDefault(arg =>
+    !arg.StartsWith("--", StringComparison.Ordinal)) ?? "report-top";
+
+if (reportCommand.StartsWith("report-", StringComparison.Ordinal))
+{
+    switch (reportCommand)
+    {
+        case "report-top":
+            foreach (StockLine line in ReportService.TopReaders(
+                         lendingService.AllLoans(), libraryStore.ListReaders(), 5))
+                Console.WriteLine($" {line.Id,-8} {line.Name,-24} {line.Quantity,5} {line.Unit}");
+            break;
+
+        case "report-low":
+            foreach (StockLine line in ReportService.AvailableCopies(lendingService.AllCopies()))
+                Console.WriteLine($" {line.Id,-12} {line.Name,-30} {line.Quantity,5} {line.Unit}");
+            break;
+
+        case "report-groups":
+            foreach (GroupSummary group in ReportService.ByYear(
+                         lendingService.AllBooks(), lendingService.AllCopies()))
+                Console.WriteLine($" {group.Key,-6} позицій: {group.Count,3} сумарно примірників: {group.TotalQuantity,4}");
+            break;
+
+        case "report-sum":
+            var totals = ReportService.Totals(lendingService.AllBooks(), lendingService.AllCopies());
+            Console.WriteLine($" примірників {totals.Items}, видано {totals.Issued}, доступно {totals.AvailablePercent:F2}%, макс. примірників на книгу {totals.MaxCopiesPerBook}");
+            break;
+
+        case "report-overdue":
+            foreach (LoanReportLine line in ReportService.OverdueLoans(
+                         lendingService.AllLoans(), DateOnly.FromDateTime(DateTime.Today)))
+                Console.WriteLine($" {line.LoanId,-10} примірник {line.CopyId,-12} читач {line.ReaderId,-8} видано {line.IssuedOn:yyyy-MM-dd} строк {line.DueOn:yyyy-MM-dd}");
+            break;
+
+        case "report-delay":
+            var deferredResult = ReportService.DeferredDemo(lendingService.AllCopies().ToList());
+            Console.WriteLine($"Дефіцитних до зміни: {deferredResult.Before}");
+            Console.WriteLine($"Дефіцитних після зміни: {deferredResult.After}");
+            Console.WriteLine($"У знімку лишилось: {deferredResult.Snapshot}");
+            break;
+
+        default:
+            Console.WriteLine("report-top | report-low | report-groups | report-sum | report-overdue | report-delay");
+            break;
+    }
+
+    return 0;
 }
 
 var logPath = Path.Combine(AppContext.BaseDirectory, "logs", "app.log");
