@@ -1,5 +1,6 @@
 using Core.Abstractions;
 using Core.Domain;
+using Core.Events;
 
 namespace Core.Services;
 
@@ -7,11 +8,17 @@ public sealed class LendingService(IBookStore store)
 {
     private readonly IBookStore _store = store ?? throw new ArgumentNullException(nameof(store));
     private readonly LoanService _loanService = new();
+    public event EventHandler<LibraryChangedEventArgs>? Changed;
+
+    private void OnChanged(string copyId, LibraryChangeKind kind, string? readerId = null,
+        DateOnly? dueDate = null) =>
+        Changed?.Invoke(this, new LibraryChangedEventArgs(copyId, kind, readerId, dueDate));
 
     public Book AddBook(string id, string isbn, string title, int year, string? author = null)
     {
         Book book = Book.Create(id, isbn, title, year, author);
         _store.AddBook(book);
+        OnChanged(book.Id, LibraryChangeKind.BookAdded);
         return book;
     }
 
@@ -29,6 +36,7 @@ public sealed class LendingService(IBookStore store)
             issuedOn,
             _store.ListLoans());
         _store.AddLoan(loan);
+        OnChanged(copy.Id, LibraryChangeKind.CopyIssued, readerId, issuedOn);
         return loan;
     }
 
@@ -41,6 +49,7 @@ public sealed class LendingService(IBookStore store)
 
         loan.Close(copy, returnedOn);
         _store.UpdateLoan(loan);
+        OnChanged(copy.Id, LibraryChangeKind.CopyReturned, loan.ReaderId, returnedOn);
         return loan;
     }
 
@@ -51,4 +60,7 @@ public sealed class LendingService(IBookStore store)
     public IReadOnlyList<BookCopy> AllCopies() => _store.ListCopies();
 
     public IReadOnlyList<Loan> AllLoans() => _store.ListLoans();
+
+    public IReadOnlyList<BookCopy> FindAll(Func<BookCopy, bool> predicate) =>
+        _store.ListCopies().Where(predicate).ToList();
 }

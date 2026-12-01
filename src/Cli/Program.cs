@@ -4,6 +4,7 @@ using Core.Import;
 using Core.Services;
 using Core.Abstractions;
 using Core.Storage;
+using Core.Events;
 using System;
 using System.IO;
 using System.Linq;
@@ -107,6 +108,31 @@ if (lendingService.AllBooks().Count == 0)
         libraryStore.AddReader(reader);
 }
 
+var logPath = Path.Combine(AppContext.BaseDirectory, "logs", "app.log");
+Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
+
+int changes = 0;
+
+void OnLibraryChanged(object? sender, LibraryChangedEventArgs e)
+{
+    string line = e.Kind switch
+    {
+        LibraryChangeKind.BookAdded =>
+            $"{e.At:HH:mm:ss} {e.Kind,-13} Книга {e.CopyId}",
+        LibraryChangeKind.CopyIssued =>
+            $"{e.At:HH:mm:ss} {e.Kind,-13} Примірник {e.CopyId} видано читачу {e.ReaderId} до {e.DueDate:yyyy-MM-dd}",
+        LibraryChangeKind.CopyReturned =>
+            $"{e.At:HH:mm:ss} {e.Kind,-13} Примірник {e.CopyId} повернено читачем {e.ReaderId} {e.DueDate:yyyy-MM-dd}",
+        _ => $"{e.At:HH:mm:ss} {e.Kind,-13} Примірник {e.CopyId}"
+    };
+
+    Console.WriteLine(line);
+    File.AppendAllText(logPath, line + Environment.NewLine);
+}
+
+lendingService.Changed += OnLibraryChanged;
+lendingService.Changed += (_, _) => changes++;
+
 Console.WriteLine($"Книг у каталозі: {lendingService.AllBooks().Count}");
 Console.WriteLine($"Примірників: {lendingService.AllCopies().Count}");
 Book? foundBook = lendingService.AllBooks().FirstOrDefault();
@@ -120,10 +146,27 @@ Reader firstReader = libraryStore.ListReaders().FirstOrDefault()
 
 Loan issuedLoan = lendingService.IssueCopy(availableCopy.Id, firstReader.Id, DateOnly.FromDateTime(DateTime.Today));
 Console.WriteLine($"Видано примірник {availableCopy.Id} читачу {firstReader.Name}: {issuedLoan.Id}");
+
+TryDo("повторна видача виданого примірника", () =>
+    lendingService.IssueCopy(availableCopy.Id, firstReader.Id, DateOnly.FromDateTime(DateTime.Today)));
+Console.WriteLine($"Подій отримано: {changes}");
+
 lendingService.ReturnCopy(issuedLoan.Id, DateOnly.FromDateTime(DateTime.Today));
 Console.WriteLine($"Повернуто примірник {availableCopy.Id}; активних позик: {lendingService.AllLoans().Count(loan => loan.ReturnedOn is null)}");
+Console.WriteLine($"Подій отримано: {changes}");
+
+lendingService.Changed -= OnLibraryChanged;
+Loan silentLoan = lendingService.IssueCopy(availableCopy.Id, firstReader.Id, DateOnly.FromDateTime(DateTime.Today));
+Console.WriteLine($"Після -= видано примірник {silentLoan.BookCopyId}; рядка події в журналі немає");
+Console.WriteLine($"Подій отримано: {changes}");
+
 TryDo("видача неіснуючого примірника", () =>
     lendingService.IssueCopy("missing", firstReader.Id, DateOnly.FromDateTime(DateTime.Today)));
+
+IReadOnlyList<BookCopy> issuedCopies = lendingService.FindAll(item => item.IsIssued);
+Console.WriteLine("Видані примірники за FindAll(Func<BookCopy, bool>):");
+foreach (BookCopy issuedCopy in issuedCopies)
+    Console.WriteLine($" - {issuedCopy.Id}");
 
 return 0;
 
